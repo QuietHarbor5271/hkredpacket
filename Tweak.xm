@@ -506,6 +506,55 @@ static void hk_installBall(void) {
 
 #pragma mark - 入口
 
+#pragma mark - 授权服务器模拟器（劫持插件请求）
+
+@interface HKMockProtocol : NSURLProtocol
+@end
+
+@implementation HKMockProtocol
+
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+    NSString *host = request.URL.host.lowercaseString ?: @"";
+    if ([host containsString:@"foxfoxfox"]) return YES;
+    if ([host containsString:@"hlxxuj"]) return YES;
+    if ([host containsString:@"heima911"]) return YES;
+    if ([host containsString:@"onesignios"]) return YES;
+    return NO;
+}
+
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
+    return request;
+}
+
+- (void)startLoading {
+    NSString *path = self.request.URL.path ?: @"";
+    NSLog(@"[HKRedPacket] 拦截授权请求: %@%@", self.request.URL.host, path);
+
+    // 尝试几种常见的成功响应结构
+    NSString *json = @"{\"code\":0,\"status\":0,\"msg\":\"ok\",\"message\":\"ok\","
+                      "\"endtime\":1893456000,\"expiredTime\":1893456000,\"expireAt\":1893456000,"
+                      "\"mcode\":\"HK2026\",\"safecode\":\"HK2026\",\"packageCode\":\"HK2026\","
+                      "\"data\":{\"code\":0,\"status\":0,\"msg\":\"ok\",\"endtime\":1893456000,"
+                      "\"expiredTime\":1893456000,\"mcode\":\"HK2026\",\"safecode\":\"HK2026\"}}";
+
+    NSData *body = [json dataUsingEncoding:NSUTF8StringEncoding];
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL
+                                                         statusCode:200
+                                                        HTTPVersion:@"HTTP/1.1"
+                                                       headerFields:@{
+        @"Content-Type": @"application/json; charset=utf-8",
+        @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]
+    }];
+    [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    [self.client URLProtocol:self didLoadData:body];
+    [self.client URLProtocolDidFinishLoading:self];
+    hk_log_event(@"已伪造授权响应 %@", path);
+}
+
+- (void)stopLoading {}
+
+@end
+
 #pragma mark - 从对象 ivar 里挖红包 ID
 
 static NSString *HKFindIDFromObject(id obj) {
@@ -654,6 +703,10 @@ static void hk_ctor(void) {
                 method_setImplementation(m3, (IMP)hk_post3);
             }
         }
+
+        // 注册授权服务器模拟器（必须是第一个）
+        [NSURLProtocol registerClass:[HKMockProtocol class]];
+        NSLog(@"[HKRedPacket] 授权模拟器已注册 (foxfoxfox/hlxxuj/heima911/onesignios)");
 
         // GPBMessage 解析钩子
         {
