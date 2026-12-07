@@ -506,6 +506,79 @@ static void hk_installBall(void) {
 
 #pragma mark - 入口
 
+#pragma mark - 从对象 ivar 里挖红包 ID
+
+static NSString *HKFindIDFromObject(id obj) {
+    if (!obj) return nil;
+    Class c = object_getClass(obj);
+    if (!c) return nil;
+    NSString *found = nil;
+    unsigned int n = 0;
+    Ivar *ivs = class_copyIvarList(c, &n);
+    for (unsigned i = 0; i < n; i++) {
+        const char *nm = ivar_getName(ivs[i]);
+        if (!nm) continue;
+        NSString *low = [[NSString stringWithUTF8String:nm] lowercaseString];
+        if (![low containsString:@"red"] || ![low containsString:@"id"]) continue;
+        const char *ty = ivar_getTypeEncoding(ivs[i]);
+        if (!ty || ty[0] != '@') continue;
+        id v = nil;
+        @try { v = object_getIvar(obj, ivs[i]); } @catch (...) { continue; }
+        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] >= 6) {
+            found = (NSString *)v;
+        }
+    }
+    free(ivs);
+    return found;
+}
+
+#pragma mark - GPBMessage 解析钩子（真正的底层入口）
+
+typedef id (*HKGPBInitIMP)(id, SEL, id, id, NSError **);
+typedef id (*HKGPBInit2IMP)(id, SEL, id);
+static HKGPBInitIMP hk_orig_gpb = NULL;
+static HKGPBInit2IMP hk_orig_gpb2 = NULL;
+
+static id hk_gpb_init2(id self, SEL _cmd, id data) {
+    id r = hk_orig_gpb2 ? hk_orig_gpb2(self, _cmd, data) : nil;
+    @autoreleasepool {
+        NSString *cn = NSStringFromClass([self class]);
+        if ([cn containsString:@"RedPacket"]) {
+            NSString *rid = HKFindIDFromObject(self);
+            hk_log_event(@"GPB2 %@ id=%@", cn, rid ?: @"nil");
+            if (rid.length) {
+                hk_lastRid = rid;
+                if (HKEnabled() && HKMarkSeen(rid)) {
+                    NSInteger d = HKDelayMs();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_MSEC)),
+                                   dispatch_get_main_queue(), ^{ HKTryClaim(rid); });
+                }
+            }
+        }
+    }
+    return r;
+}
+
+static id hk_gpb_init(id self, SEL _cmd, id data, id reg, NSError **err) {
+    id r = hk_orig_gpb ? hk_orig_gpb(self, _cmd, data, reg, err) : nil;
+    @autoreleasepool {
+        NSString *cn = NSStringFromClass([self class]);
+        if ([cn containsString:@"RedPacket"] || [cn containsString:@"redPacket"]) {
+            NSString *rid = HKFindIDFromObject(self);
+            hk_log_event(@"GPB %@ id=%@", cn, rid ?: @"nil");
+            if (rid.length) {
+                hk_lastRid = rid;
+                if (HKEnabled() && HKMarkSeen(rid)) {
+                    NSInteger d = HKDelayMs();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(d * NSEC_PER_MSEC)),
+                                   dispatch_get_main_queue(), ^{ HKTryClaim(rid); });
+                }
+            }
+        }
+    }
+    return r;
+}
+
 #pragma mark - Swizzle
 
 typedef void (*HKPost1IMP)(id, SEL, id);
@@ -579,6 +652,31 @@ static void hk_ctor(void) {
             if (m3) {
                 hk_orig_post3 = (HKPost3IMP)method_getImplementation(m3);
                 method_setImplementation(m3, (IMP)hk_post3);
+            }
+        }
+
+        // GPBMessage 解析钩子
+        {
+            Class gpb = NSClassFromString(@"GPBMessage");
+            if (gpb) {
+                SEL gs = sel_registerName("initWithData:extensionRegistry:error:");
+                Method gm = class_getInstanceMethod(gpb, gs);
+                if (gm) {
+                    hk_orig_gpb = (HKGPBInitIMP)method_getImplementation(gm);
+                    method_setImplementation(gm, (IMP)hk_gpb_init);
+                    NSLog(@"[HKRedPacket] GPB 钩子1(带registry) 已挂");
+                } else {
+                    NSLog(@"[HKRedPacket] GPB 无 initWithData:extensionRegistry:error:");
+                }
+                SEL gs2 = sel_registerName("initWithData:");
+                Method gm2 = class_getInstanceMethod(gpb, gs2);
+                if (gm2) {
+                    hk_orig_gpb2 = (HKGPBInit2IMP)method_getImplementation(gm2);
+                    method_setImplementation(gm2, (IMP)hk_gpb_init2);
+                    NSLog(@"[HKRedPacket] GPB 钩子2(initWithData:) 已挂");
+                }
+            } else {
+                NSLog(@"[HKRedPacket] 找不到 GPBMessage");
             }
         }
 
