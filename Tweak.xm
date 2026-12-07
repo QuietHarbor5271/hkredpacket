@@ -1,5 +1,6 @@
-// HKRedPacket — OctopusIM 抢红包，纯本地实现
-// 无授权码、无服务器校验、无任何联网上报。
+// HKRedPacket — OctopusIM 抢红包
+// 纯 runtime swizzle，不依赖 Substrate / Substitute / ellekit
+// 越狱、非越狱（注入 IPA）通用
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -9,6 +10,9 @@
 
 #define HKSuite @"com.hk.redpacket"
 #define HKLOG(fmt, ...) do { if (HKVerbose()) NSLog(@"[HKRedPacket] " fmt, ##__VA_ARGS__); } while (0)
+
+// 前置声明
+static void HKHandleNotification(NSString *name, id object, NSDictionary *userInfo);
 
 #pragma mark - 配置
 
@@ -310,47 +314,61 @@ static void HKHandleNotification(NSString *name, id object, NSDictionary *userIn
     });
 }
 
-#pragma mark - Hook
+#pragma mark - Swizzle
 
-%group HKNotif
+typedef void (*HKPost2IMP)(id, SEL, id, id);
+typedef void (*HKPost3IMP)(id, SEL, id, id, id);
 
-%hook NSNotificationCenter
+static HKPost2IMP hk_orig_post2 = NULL;
+static HKPost3IMP hk_orig_post3 = NULL;
 
-- (void)postNotificationName:(NSNotificationName)name object:(id)object {
-    %orig;
+static void hk_post2(id self, SEL _cmd, id name, id object) {
+    if (hk_orig_post2) hk_orig_post2(self, _cmd, name, object);
     @autoreleasepool {
-        HKHandleNotification(name, object, nil);
+        if ([name isKindOfClass:[NSString class]]) {
+            HKHandleNotification((NSString *)name, object, nil);
+        }
     }
 }
 
-- (void)postNotificationName:(NSNotificationName)name object:(id)object userInfo:(NSDictionary *)userInfo {
-    %orig;
+static void hk_post3(id self, SEL _cmd, id name, id object, id userInfo) {
+    if (hk_orig_post3) hk_orig_post3(self, _cmd, name, object, userInfo);
     @autoreleasepool {
-        HKHandleNotification(name, object, [userInfo copy]);
+        if ([name isKindOfClass:[NSString class]]) {
+            HKHandleNotification((NSString *)name, object,
+                [userInfo isKindOfClass:[NSDictionary class]] ? (NSDictionary *)userInfo : nil);
+        }
     }
 }
 
-%end
-
-%end
-
-%ctor {
+__attribute__((constructor))
+static void hk_ctor(void) {
     @autoreleasepool {
         HKSeen = [NSMutableSet new];
         HKSeenLock = [NSLock new];
 
-        %init(HKNotif);
+        Class nc = objc_getClass("NSNotificationCenter");
+        if (nc) {
+            SEL s2 = sel_registerName("postNotificationName:object:");
+            Method m2 = class_getInstanceMethod(nc, s2);
+            if (m2) {
+                hk_orig_post2 = (HKPost2IMP)method_getImplementation(m2);
+                method_setImplementation(m2, (IMP)hk_post2);
+            }
+            SEL s3 = sel_registerName("postNotificationName:object:userInfo:");
+            Method m3 = class_getInstanceMethod(nc, s3);
+            if (m3) {
+                hk_orig_post3 = (HKPost3IMP)method_getImplementation(m3);
+                method_setImplementation(m3, (IMP)hk_post3);
+            }
+        }
 
-        NSLog(@"[HKRedPacket] 已加载 · enabled=%d delay=%ldms verbose=%d",
+        NSLog(@"[HKRedPacket] 已加载 · enabled=%d delay=%ldms verbose=%d (runtime swizzle)",
               HKEnabled(), (long)HKDelayMs(), HKVerbose());
 
-        // 延迟一会儿再自省，等 App 把类都初始化完
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             HKDumpAll();
-            if (!HKVerbose()) {
-                NSLog(@"[HKRedPacket] 提示：在设置面板打开「详细日志」可输出类结构自省");
-            }
         });
     }
 }
