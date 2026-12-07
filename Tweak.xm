@@ -318,8 +318,25 @@ static void HKHandleNotification(NSString *name, id object, NSDictionary *userIn
 
 static UIButton *hk_ball = nil;
 
+static UIWindow *hk_keyWindow(void) {
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+            if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+            if (sc.activationState != UISceneActivationStateForegroundActive) continue;
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                if (w.isKeyWindow) return w;
+            }
+        }
+    }
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w.isKeyWindow) return w;
+    }
+    return nil;
+}
+
 static void hk_showSettings(void) {
-    UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+    UIWindow *kw = hk_keyWindow();
+    UIViewController *root = kw.rootViewController;
     if (!root) return;
     while (root.presentedViewController) root = root.presentedViewController;
 
@@ -366,7 +383,7 @@ static void hk_showSettings(void) {
 
 static void hk_installBall(void) {
     if (hk_ball) return;
-    UIWindow *w = [UIApplication sharedApplication].keyWindow;
+    UIWindow *w = hk_keyWindow();
     if (!w) return;
 
     CGFloat side = 54;
