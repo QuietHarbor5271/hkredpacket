@@ -1,0 +1,9 @@
+Package: com.hk.redpacket
+Name: HK RedPacket
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: OctopusIM 抢红包 —— 纯本地实现，无授权、无联网校验
+Maintainer: local
+Author: local
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 14.0)
