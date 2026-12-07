@@ -314,6 +314,89 @@ static void HKHandleNotification(NSString *name, id object, NSDictionary *userIn
     });
 }
 
+#pragma mark - 悬浮球 / 设置面板（非越狱用）
+
+static UIButton *hk_ball = nil;
+
+static void hk_showSettings(void) {
+    UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+    if (!root) return;
+    while (root.presentedViewController) root = root.presentedViewController;
+
+    NSString *msg = [NSString stringWithFormat:@"状态：%@\n延迟：%ld 毫秒",
+                     HKEnabled() ? @"✅ 已启用" : @"⏸ 已停用", (long)HKDelayMs()];
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"HK 抢红包"
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+
+    [ac addAction:[UIAlertAction actionWithTitle:(HKEnabled() ? @"停用" : @"启用")
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        BOOL now = !HKEnabled();
+        [HKPrefs() setBool:now forKey:@"enabled"];
+        [HKPrefs() synchronize];
+        NSLog(@"[HKRedPacket] 开关 -> %d", now);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ hk_showSettings(); });
+    }]];
+
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = [NSString stringWithFormat:@"%ld", (long)HKDelayMs()];
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.placeholder = @"延迟毫秒";
+    }];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存延迟"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        NSInteger v = [ac.textFields.firstObject.text integerValue];
+        if (v < 0) v = 0;
+        if (v > 10000) v = 10000;
+        [HKPrefs() setInteger:v forKey:@"delayMs"];
+        [HKPrefs() synchronize];
+        NSLog(@"[HKRedPacket] 延迟 -> %ld ms", (long)v);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ hk_showSettings(); });
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+    [root presentViewController:ac animated:YES completion:nil];
+}
+
+static void hk_installBall(void) {
+    if (hk_ball) return;
+    UIWindow *w = [UIApplication sharedApplication].keyWindow;
+    if (!w) return;
+
+    CGFloat side = 54;
+    CGFloat x = w.bounds.size.width - side - 12;
+    CGFloat y = 110;
+
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = CGRectMake(x, y, side, side);
+    b.backgroundColor = [UIColor colorWithRed:0.85 green:0.15 blue:0.15 alpha:0.9];
+    b.layer.cornerRadius = side / 2.0;
+    b.layer.masksToBounds = YES;
+    b.layer.borderWidth = 1.5;
+    b.layer.borderColor = [UIColor whiteColor].CGColor;
+    [b setTitle:@"抢" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:21];
+
+    if (@available(iOS 14.0, *)) {
+        [b addAction:[UIAction actionWithHandler:^(__kindof UIAction *a) { hk_showSettings(); }]
+          forControlEvents:UIControlEventTouchUpInside];
+    }
+
+    [w addSubview:b];
+    [w bringSubviewToFront:b];
+    hk_ball = b;
+    NSLog(@"[HKRedPacket] 悬浮球已挂载 %@", NSStringFromCGRect(b.frame));
+}
+
+#pragma mark - 入口
+
 #pragma mark - Swizzle
 
 typedef void (*HKPost2IMP)(id, SEL, id, id);
@@ -366,9 +449,13 @@ static void hk_ctor(void) {
         NSLog(@"[HKRedPacket] 已加载 · enabled=%d delay=%ldms verbose=%d (runtime swizzle)",
               HKEnabled(), (long)HKDelayMs(), HKVerbose());
 
+        // 3 秒后挂悬浮球（等 App 建好窗口），之后每 5 秒补挂一次（防被覆盖）
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
+            hk_installBall();
             HKDumpAll();
         });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ hk_installBall(); });
     }
 }
