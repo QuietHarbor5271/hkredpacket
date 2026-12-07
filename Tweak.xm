@@ -14,6 +14,34 @@
 // 前置声明
 static void HKHandleNotification(NSString *name, id object, NSDictionary *userInfo);
 
+// 最近事件（面板里直接看，不用连 Console）
+static NSMutableArray<NSString *> *hk_events = nil;
+static NSLock *hk_eventLock = nil;
+
+static NSMutableSet<NSString *> *hk_notifNames = nil;
+static NSLock *hk_notifLock = nil;
+
+static void hk_note_name(NSString *name) {
+    if (!name.length || !hk_notifNames) return;
+    [hk_notifLock lock];
+    if (hk_notifNames.count < 40 && ![hk_notifNames containsObject:name]) {
+        [hk_notifNames addObject:name];
+    }
+    [hk_notifLock unlock];
+}
+
+static void hk_log_event(NSString *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSLog(@"[HKRedPacket] %@", line);
+    if (!hk_events) return;
+    [hk_eventLock lock];
+    [hk_events insertObject:line atIndex:0];
+    while (hk_events.count > 12) [hk_events removeLastObject];
+    [hk_eventLock unlock];
+}
+
 #pragma mark - 配置
 
 static NSUserDefaults *HKPrefs(void) {
@@ -269,13 +297,13 @@ static BOOL HKTryClaim(NSString *rid) {
         Class c = NSClassFromString(name);
         if (!c) continue;
         if (HKInvokeOnClass(c, rid)) {
-            NSLog(@"[HKRedPacket] ✅ 已通过 %@ 抢包 rid=%@", name, rid);
+            hk_log_event(@"✅ 抢包成功(%@) rid=%@", name, rid);
             return YES;
         }
     }
 
     // 兜底：让 App 自己走一次「点开红包」
-    NSLog(@"[HKRedPacket] ⚠️ 没找到可调用的抢包方法 rid=%@", rid);
+    hk_log_event(@"⚠️ 无可用抢包方法 rid=%@", rid);
     return NO;
 }
 
@@ -286,7 +314,7 @@ static void HKHandleNotification(NSString *name, id object, NSDictionary *userIn
     if (!HKIsRedPacketNotif(name)) return;
 
     NSString *rid = HKFindIDInDict(userInfo, 0);
-    HKLOG("命中通知 %@  rid=%@", name, rid);
+    hk_log_event(@"命中 %@ rid=%@", name, rid ?: @"nil");
     if (!rid.length) {
         HKLOG("未提取到红包 id，跳过");
         return;
@@ -340,8 +368,27 @@ static void hk_showSettings(void) {
     if (!root) return;
     while (root.presentedViewController) root = root.presentedViewController;
 
-    NSString *msg = [NSString stringWithFormat:@"状态：%@\n延迟：%ld 毫秒",
+    NSMutableString *msg = [NSMutableString string];
+    [msg appendFormat:@"状态：%@\n延迟：%ld 毫秒\n",
                      HKEnabled() ? @"✅ 已启用" : @"⏸ 已停用", (long)HKDelayMs()];
+
+    [hk_notifLock lock];
+    NSUInteger nameCount = hk_notifNames.count;
+    [hk_notifLock unlock];
+    [msg appendFormat:@"已捕获通知名：%lu 个\n", (unsigned long)nameCount];
+
+    [hk_eventLock lock];
+    NSArray *ev = [hk_events copy];
+    [hk_eventLock unlock];
+    if (ev.count) {
+        [msg appendString:@"\n最近事件：\n"];
+        NSUInteger n = MIN(ev.count, 6);
+        for (NSUInteger i = 0; i < n; i++) {
+            [msg appendFormat:@"· %@\n", ev[i]];
+        }
+    } else {
+        [msg appendString:@"\n（还没收到任何红包通知）"];
+    }
 
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"HK 抢红包"
                                                                message:msg
@@ -353,28 +400,28 @@ static void hk_showSettings(void) {
         BOOL now = !HKEnabled();
         [HKPrefs() setBool:now forKey:@"enabled"];
         [HKPrefs() synchronize];
-        NSLog(@"[HKRedPacket] 开关 -> %d", now);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ hk_showSettings(); });
+        hk_log_event(@"开关 -> %d", now);
     }]];
 
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = [NSString stringWithFormat:@"%ld", (long)HKDelayMs()];
-        tf.keyboardType = UIKeyboardTypeNumberPad;
-        tf.placeholder = @"延迟毫秒";
-    }];
-
-    [ac addAction:[UIAlertAction actionWithTitle:@"保存延迟"
+    [ac addAction:[UIAlertAction actionWithTitle:@"通知名"
                                           style:UIAlertActionStyleDefault
                                         handler:^(UIAlertAction *a) {
-        NSInteger v = [ac.textFields.firstObject.text integerValue];
-        if (v < 0) v = 0;
-        if (v > 10000) v = 10000;
-        [HKPrefs() setInteger:v forKey:@"delayMs"];
-        [HKPrefs() synchronize];
-        NSLog(@"[HKRedPacket] 延迟 -> %ld ms", (long)v);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ hk_showSettings(); });
+        NSMutableString *list = [NSMutableString string];
+        [hk_notifLock lock];
+        NSArray *all = [hk_notifNames allObjects];
+        [hk_notifLock unlock];
+        NSArray *sorted = [all sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *n in sorted) {
+            [list appendFormat:@"%@\n", n];
+        }
+        if (!list.length) [list appendString:@"（暂无）"];
+        UIAlertController *b = [UIAlertController alertControllerWithTitle:@"捕获的通知名"
+                                                                  message:list
+                                                           preferredStyle:UIAlertControllerStyleAlert];
+        [b addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        UIViewController *top = kw.rootViewController;
+        while (top.presentedViewController) top = top.presentedViewController;
+        [top presentViewController:b animated:YES completion:nil];
     }]];
 
     [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
@@ -416,16 +463,31 @@ static void hk_installBall(void) {
 
 #pragma mark - Swizzle
 
+typedef void (*HKPost1IMP)(id, SEL, id);
 typedef void (*HKPost2IMP)(id, SEL, id, id);
 typedef void (*HKPost3IMP)(id, SEL, id, id, id);
 
+static HKPost1IMP hk_orig_post1 = NULL;
 static HKPost2IMP hk_orig_post2 = NULL;
 static HKPost3IMP hk_orig_post3 = NULL;
+
+// App 很可能用 postNotification: 传 NSNotification 对象
+static void hk_post1(id self, SEL _cmd, id notif) {
+    if (hk_orig_post1) hk_orig_post1(self, _cmd, notif);
+    @autoreleasepool {
+        if ([notif isKindOfClass:[NSNotification class]]) {
+            NSNotification *n = (NSNotification *)notif;
+            hk_note_name(n.name);
+            HKHandleNotification(n.name, n.object, n.userInfo);
+        }
+    }
+}
 
 static void hk_post2(id self, SEL _cmd, id name, id object) {
     if (hk_orig_post2) hk_orig_post2(self, _cmd, name, object);
     @autoreleasepool {
         if ([name isKindOfClass:[NSString class]]) {
+            hk_note_name((NSString *)name);
             HKHandleNotification((NSString *)name, object, nil);
         }
     }
@@ -435,6 +497,7 @@ static void hk_post3(id self, SEL _cmd, id name, id object, id userInfo) {
     if (hk_orig_post3) hk_orig_post3(self, _cmd, name, object, userInfo);
     @autoreleasepool {
         if ([name isKindOfClass:[NSString class]]) {
+            hk_note_name((NSString *)name);
             HKHandleNotification((NSString *)name, object,
                 [userInfo isKindOfClass:[NSDictionary class]] ? (NSDictionary *)userInfo : nil);
         }
@@ -446,6 +509,10 @@ static void hk_ctor(void) {
     @autoreleasepool {
         HKSeen = [NSMutableSet new];
         HKSeenLock = [NSLock new];
+        hk_events = [NSMutableArray new];
+        hk_eventLock = [NSLock new];
+        hk_notifNames = [NSMutableSet new];
+        hk_notifLock = [NSLock new];
 
         Class nc = objc_getClass("NSNotificationCenter");
         if (nc) {
@@ -455,6 +522,13 @@ static void hk_ctor(void) {
                 hk_orig_post2 = (HKPost2IMP)method_getImplementation(m2);
                 method_setImplementation(m2, (IMP)hk_post2);
             }
+            SEL s1 = sel_registerName("postNotification:");
+            Method m1 = class_getInstanceMethod(nc, s1);
+            if (m1) {
+                hk_orig_post1 = (HKPost1IMP)method_getImplementation(m1);
+                method_setImplementation(m1, (IMP)hk_post1);
+            }
+
             SEL s3 = sel_registerName("postNotificationName:object:userInfo:");
             Method m3 = class_getInstanceMethod(nc, s3);
             if (m3) {
