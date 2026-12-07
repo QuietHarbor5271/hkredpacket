@@ -117,6 +117,10 @@ static BOOL HKIsRedPacketNotif(NSString *name) {
     NSString *l = name.lowercaseString;
     if ([l containsString:@"redpacket"]) return YES;
     if ([l containsString:@"red_packet"]) return YES;
+    if ([l containsString:@"redpackage"]) return YES;
+    if ([l containsString:@"hongbao"]) return YES;
+    if ([l containsString:@"lucky"]) return YES;
+    if ([l containsString:@"packet"]) return YES;
     for (NSString *h in HKNotifHints()) {
         if ([name isEqualToString:h]) return YES;
     }
@@ -285,15 +289,44 @@ static BOOL HKInvokeOnClass(Class c, NSString *rid) {
     return done;
 }
 
+static NSString *hk_lastRid = nil;
+static NSArray<NSString *> *hk_rpClasses = nil;
+
+static NSArray<NSString *> *HKRedPacketClasses(void) {
+    if (hk_rpClasses) return hk_rpClasses;
+    NSMutableArray *out = [NSMutableArray array];
+    int n = objc_getClassList(NULL, 0);
+    if (n > 0) {
+        Class *buf = malloc(sizeof(Class) * n);
+        if (buf) {
+            n = objc_getClassList(buf, n);
+            for (int i = 0; i < n; i++) {
+                const char *nm = class_getName(buf[i]);
+                if (nm && strstr(nm, "RedPacket")) {
+                    NSString *s = [NSString stringWithUTF8String:nm];
+                    if (s.length && s.length < 60) [out addObject:s];
+                }
+            }
+            free(buf);
+        }
+    }
+    hk_rpClasses = [out copy];
+    hk_log_event(@"扫描到 %lu 个 RedPacket 类", (unsigned long)hk_rpClasses.count);
+    return hk_rpClasses;
+}
+
 static BOOL HKTryClaim(NSString *rid) {
     if (!rid.length) return NO;
 
-    NSArray *candidates = @[
+    // 优先两个已知类，再扫全部
+    NSMutableArray<NSString *> *ordered = [NSMutableArray arrayWithObjects:
         @"OctopusIM.RedPacketService",
-        @"OctopusIM.RedPacketReceiveRequest",
-    ];
+        @"OctopusIM.RedPacketReceiveRequest", nil];
+    for (NSString *n in HKRedPacketClasses()) {
+        if (![ordered containsObject:n]) [ordered addObject:n];
+    }
 
-    for (NSString *name in candidates) {
+    for (NSString *name in ordered) {
         Class c = NSClassFromString(name);
         if (!c) continue;
         if (HKInvokeOnClass(c, rid)) {
@@ -311,29 +344,22 @@ static BOOL HKTryClaim(NSString *rid) {
 
 static void HKHandleNotification(NSString *name, id object, NSDictionary *userInfo) {
     if (!HKEnabled()) return;
-    if (!HKIsRedPacketNotif(name)) return;
 
     NSString *rid = HKFindIDInDict(userInfo, 0);
-    hk_log_event(@"命中 %@ rid=%@", name, rid ?: @"nil");
+    BOOL nameHit = HKIsRedPacketNotif(name);
+
+    // 名字不像、也挖不到 ID —— 直接跳过
+    if (!nameHit && !rid.length) return;
+
     if (!rid.length) {
-        HKLOG("未提取到红包 id，跳过");
+        hk_log_event(@"名字像红包但无ID: %@", name);
         return;
     }
 
-    // 只抢群聊红包里的「非自己发的」
-    NSString *kw = HKGameKeyword();
-    if (kw.length) {
-        NSString *blob = [NSString stringWithFormat:@"%@ %@", name, userInfo ?: @{}];
-        if ([blob rangeOfString:kw options:NSCaseInsensitiveSearch].location == NSNotFound) {
-            HKLOG("关键词不匹配，跳过");
-            return;
-        }
-    }
+    hk_lastRid = rid;
+    hk_log_event(@"命中 %@ rid=%@", name, rid);
 
-    if (!HKMarkSeen(rid)) {
-        HKLOG("重复红包，跳过");
-        return;
-    }
+    if (!HKMarkSeen(rid)) return;
 
     NSInteger delay = HKDelayMs();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_MSEC)),
@@ -422,6 +448,25 @@ static void hk_showSettings(void) {
         UIViewController *top = kw.rootViewController;
         while (top.presentedViewController) top = top.presentedViewController;
         [top presentViewController:b animated:YES completion:nil];
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"手动抢"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        if (!hk_lastRid.length) {
+            hk_log_event(@"还没抓到过红包 ID");
+            return;
+        }
+        hk_log_event(@"手动抢 rid=%@", hk_lastRid);
+        HKTryClaim(hk_lastRid);
+    }]];
+
+    [ac addAction:[UIAlertAction actionWithTitle:@"扫类"
+                                          style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) {
+        NSArray *cs = HKRedPacketClasses();
+        hk_log_event(@"RedPacket 类 %lu 个: %@", (unsigned long)cs.count,
+                     [cs componentsJoinedByString:@", "]);
     }]];
 
     [ac addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
