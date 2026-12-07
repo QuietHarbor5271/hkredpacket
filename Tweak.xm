@@ -537,12 +537,21 @@ static void hk_installBall(void) {
                       "\"data\":{\"code\":0,\"status\":0,\"msg\":\"ok\",\"endtime\":1893456000,"
                       "\"expiredTime\":1893456000,\"mcode\":\"HK2026\",\"safecode\":\"HK2026\"}}";
 
-    NSData *body = [json dataUsingEncoding:NSUTF8StringEncoding];
+    // 插件用 HKUtils.dataFromHexString: 解码，所以 body 必须是 hex 文本
+    NSData *jsonData = [json dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableString *hex = [NSMutableString stringWithCapacity:jsonData.length * 2];
+    const uint8_t *bytes = (const uint8_t *)jsonData.bytes;
+    for (NSUInteger i = 0; i < jsonData.length; i++) {
+        [hex appendFormat:@"%02x", bytes[i]];
+    }
+    NSData *body = [hex dataUsingEncoding:NSUTF8StringEncoding];
+    NSLog(@"[HKRedPacket] 响应 hex 长度=%lu", (unsigned long)body.length);
+
     NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL
                                                          statusCode:200
                                                         HTTPVersion:@"HTTP/1.1"
                                                        headerFields:@{
-        @"Content-Type": @"application/json; charset=utf-8",
+        @"Content-Type": @"text/plain; charset=utf-8",
         @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)body.length]
     }];
     [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
