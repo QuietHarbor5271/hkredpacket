@@ -297,7 +297,7 @@ static NSArray<NSString *> *HKRedPacketClasses(void) {
     NSMutableArray *out = [NSMutableArray array];
     int n = objc_getClassList(NULL, 0);
     if (n > 0) {
-        Class *buf = malloc(sizeof(Class) * n);
+        Class __unsafe_unretained *buf = (Class __unsafe_unretained *)malloc(sizeof(Class) * n);
         if (buf) {
             n = objc_getClassList(buf, n);
             for (int i = 0; i < n; i++) {
